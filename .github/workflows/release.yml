@@ -820,3 +820,63 @@ jobs:
           gh api --method PATCH "repos/$TARGET_REPOSITORY/releases/$RELEASE_ID" \
             -F draft=false >/dev/null
           echo "Published AtbinYar $TAG with ${#ASSETS[@]} verified assets."
+
+  sync-ios-pwa:
+    name: Sync the iOS Home Screen web app
+    needs: [version, primecount-wasm, estedad-font]
+    if: needs.version.outputs.skip_release != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the exact private app source
+        uses: actions/checkout@v4
+        with:
+          repository: AtbeenLabs/AtbeenYar-Source
+          ref: ${{ needs.version.outputs.commit }}
+          token: ${{ secrets.PRIVATE_SOURCE_TOKEN }}
+          path: source
+          fetch-depth: 0
+
+      - name: Download exact prime-count WASM JavaScript and license
+        uses: actions/download-artifact@v4
+        with:
+          name: primecount-wasm
+          path: source/.pwa-artifacts/primecount
+
+      - name: Download bundled Estedad font
+        uses: actions/download-artifact@v4
+        with:
+          name: estedad-font
+          path: source/.pwa-artifacts/font
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Generate the standalone iOS web app under web/ios
+        working-directory: source
+        run: |
+          set -euo pipefail
+          node scripts/sync-ios-pwa.mjs \
+            --primecount-dir .pwa-artifacts/primecount \
+            --font-dir .pwa-artifacts/font
+          test -s web/ios/index.html
+          test -s web/ios/manifest.json
+          test -s web/ios/atbinyar-primecount-api.js
+          test -s web/ios/assets/fonts/estedad-variable.woff2
+          test -s web/ios/sw.js
+          git diff --check
+
+      - name: Publish the synchronized iOS web app to the private website source
+        working-directory: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git add web/ios
+          if git diff --cached --quiet; then
+            echo "The iOS web app already matches this app release."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore(pwa): sync iOS web app v${{ needs.version.outputs.version }}"
+          git push origin HEAD:main

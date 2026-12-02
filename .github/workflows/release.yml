@@ -4,6 +4,12 @@ on:
   repository_dispatch:
     types: [atbinyar_private_source_updated]
   workflow_dispatch:
+  # Also run when the release publisher itself is repaired. The version guard
+  # below reuses an already-tagged private source commit on this one-off retry.
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/release.yml"
 
 permissions:
   contents: write
@@ -49,6 +55,19 @@ jobs:
           python scripts/process-brand-assets.py
 
           VERSION="$(node -p "require('./package.json').version")"
+          CURRENT_TAG="v$VERSION"
+          CURRENT_TAG_COMMIT="$(git rev-parse -q --verify "refs/tags/$CURRENT_TAG^{commit}" 2>/dev/null || true)"
+          CURRENT_HEAD="$(git rev-parse HEAD)"
+
+          # A publisher-only retry must rebuild the already-tagged source as
+          # the same version, not accidentally consume the next minor version.
+          if [ -n "$CURRENT_TAG_COMMIT" ] && [ "$CURRENT_TAG_COMMIT" = "$CURRENT_HEAD" ]; then
+            echo "Private source HEAD is already tagged $CURRENT_TAG; reusing this version for the release retry."
+            echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+            echo "commit=$CURRENT_HEAD" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION"
           NEW_VERSION="${MAJOR}.$((MINOR + 1)).0"
           while git rev-parse -q --verify "refs/tags/v$NEW_VERSION" >/dev/null; do

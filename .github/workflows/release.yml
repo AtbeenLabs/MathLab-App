@@ -65,7 +65,9 @@ jobs:
           # A publisher-only retry must rebuild the already-tagged source as
           # the same version, not accidentally consume the next minor version.
           if [ -n "$CURRENT_TAG_COMMIT" ] && [ "$CURRENT_TAG_COMMIT" = "$CURRENT_HEAD" ]; then
-            EXISTING_RELEASE_JSON="$(gh api "repos/AtbeenLabs/MathLab-App/releases/tags/$CURRENT_TAG" 2>/dev/null || true)"
+            # Query the public release endpoint directly. This remains reliable
+            # during the workflow-update retry that itself creates the new run.
+            EXISTING_RELEASE_JSON="$(curl --fail --silent --show-error --location --retry 3 --connect-timeout 15 --max-time 60 "https://api.github.com/repos/AtbeenLabs/MathLab-App/releases/tags/$CURRENT_TAG" 2>/dev/null || true)"
             EXISTING_DRAFT="$(jq -r '.draft // empty' <<< "$EXISTING_RELEASE_JSON" 2>/dev/null || true)"
             if [ "$EXISTING_DRAFT" = "false" ]; then
               echo "Release $CURRENT_TAG is already public; skipping duplicate build and publish."
@@ -428,8 +430,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p www/THIRD_PARTY_LICENSES www/assets/fonts
-          cp index.html manifest.json icon_192x192.png icon_512x512.png icon_maskable_512.png favicon.png logo.png atbinyar-studio.css atbinyar-practice.js atbinyar-features.js atbinyar-studio.js atbinyar-primecount-api.js primecount-worker.js www/
-          for asset in atbinyar-studio.css atbinyar-practice.js atbinyar-features.js atbinyar-studio.js atbinyar-primecount-api.js primecount-worker.js; do
+          cp index.html manifest.json icon_192x192.png icon_512x512.png icon_maskable_512.png favicon.png logo.png atbinyar-studio.css atbinyar-practice.js atbinyar-features.js atbinyar-exam.js atbinyar-studio.js atbinyar-primecount-api.js primecount-worker.js www/
+          for asset in atbinyar-studio.css atbinyar-practice.js atbinyar-features.js atbinyar-exam.js atbinyar-studio.js atbinyar-primecount-api.js primecount-worker.js; do
             test -s "www/$asset"
           done
           cp THIRD_PARTY_LICENSES/primecount-COPYING.txt www/THIRD_PARTY_LICENSES/

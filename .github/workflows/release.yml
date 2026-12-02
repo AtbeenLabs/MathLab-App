@@ -871,12 +871,40 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git add web/ios
-          if git diff --cached --quiet; then
-            echo "The iOS web app already matches this app release."
-            exit 0
-          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "chore(pwa): sync iOS web app v${{ needs.version.outputs.version }}"
-          git push origin HEAD:main
+
+          # Another app update may land on the private main branch while the
+          # platform build jobs are running. Always regenerate from the latest
+          # main before pushing, and retry a rejected non-fast-forward push.
+          for attempt in 1 2 3; do
+            git fetch origin main
+            git reset --hard origin/main
+
+            node scripts/sync-ios-pwa.mjs \
+              --primecount-dir .pwa-artifacts/primecount \
+              --font-dir .pwa-artifacts/font
+            test -s web/ios/index.html
+            test -s web/ios/manifest.json
+            test -s web/ios/atbinyar-primecount-api.js
+            test -s web/ios/assets/fonts/estedad-variable.woff2
+            test -s web/ios/sw.js
+            git diff --check
+
+            git add web/ios
+            if git diff --cached --quiet; then
+              echo "The iOS web app already matches the latest private main branch."
+              exit 0
+            fi
+
+            git commit -m "chore(pwa): sync iOS web app v${{ needs.version.outputs.version }}"
+            if git push origin HEAD:main; then
+              echo "Published the iOS web app to the latest private main branch."
+              exit 0
+            fi
+
+            echo "::warning::Private main changed during the iOS PWA publish (attempt $attempt/3). Retrying from the latest main."
+          done
+
+          echo "::error::Could not publish the iOS PWA after three attempts because private main kept changing."
+          exit 1

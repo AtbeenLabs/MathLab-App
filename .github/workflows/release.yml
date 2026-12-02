@@ -634,14 +634,6 @@ jobs:
           npm install
           npm run build:icons
 
-      - name: Generate iOS app icons and launch assets
-        run: |
-          npx capacitor-assets generate --ios \
-            --iconBackgroundColor '#071321' \
-            --iconBackgroundColorDark '#071321' \
-            --splashBackgroundColor '#071321' \
-            --splashBackgroundColorDark '#071321'
-
       - name: Prepare bundled AtbinYar app
         run: |
           set -euo pipefail
@@ -654,10 +646,15 @@ jobs:
           cp assets/fonts/estedad-variable.woff2 assets/fonts/OFL.txt www/assets/fonts/
           test -s www/assets/fonts/estedad-variable.woff2
 
-      - name: Generate native iOS project
+      - name: Generate native iOS project and app assets
         run: |
           set -euo pipefail
           npx cap add ios
+          npx capacitor-assets generate --ios \
+            --iconBackgroundColor '#071321' \
+            --iconBackgroundColorDark '#071321' \
+            --splashBackgroundColor '#071321' \
+            --splashBackgroundColorDark '#071321'
           npx cap sync ios
           test -f ios/App/App.xcworkspace/contents.xcworkspacedata
           test -f ios/App/App/Info.plist

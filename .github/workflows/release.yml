@@ -16,7 +16,7 @@ permissions:
 
 concurrency:
   group: atbinyar-release-main
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 defaults:
   run:
@@ -29,6 +29,7 @@ jobs:
     outputs:
       version: ${{ steps.bump.outputs.version }}
       commit: ${{ steps.bump.outputs.commit }}
+      skip_release: ${{ steps.bump.outputs.skip_release }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,6 +40,8 @@ jobs:
 
       - name: Bump minor version and create tag
         id: bump
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
@@ -62,11 +65,23 @@ jobs:
           # A publisher-only retry must rebuild the already-tagged source as
           # the same version, not accidentally consume the next minor version.
           if [ -n "$CURRENT_TAG_COMMIT" ] && [ "$CURRENT_TAG_COMMIT" = "$CURRENT_HEAD" ]; then
+            EXISTING_RELEASE_JSON="$(gh api "repos/AtbeenLabs/MathLab-App/releases/tags/$CURRENT_TAG" 2>/dev/null || true)"
+            EXISTING_DRAFT="$(jq -r '.draft // empty' <<< "$EXISTING_RELEASE_JSON" 2>/dev/null || true)"
+            if [ "$EXISTING_DRAFT" = "false" ]; then
+              echo "Release $CURRENT_TAG is already public; skipping duplicate build and publish."
+              echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+              echo "commit=$CURRENT_HEAD" >> "$GITHUB_OUTPUT"
+              echo "skip_release=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             echo "Private source HEAD is already tagged $CURRENT_TAG; reusing this version for the release retry."
             echo "version=$VERSION" >> "$GITHUB_OUTPUT"
             echo "commit=$CURRENT_HEAD" >> "$GITHUB_OUTPUT"
+            echo "skip_release=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+
+          echo "skip_release=false" >> "$GITHUB_OUTPUT"
 
           IFS='.' read -r MAJOR MINOR PATCH <<< "$VERSION"
           NEW_VERSION="${MAJOR}.$((MINOR + 1)).0"
@@ -97,6 +112,7 @@ jobs:
   estedad-font:
     name: Download bundled Estedad variable font
     needs: version
+    if: needs.version.outputs.skip_release != 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Download pinned Estedad font and SIL OFL license
@@ -127,6 +143,7 @@ jobs:
   app-math-tests:
     name: Test AtbinYar math core
     needs: [version, estedad-font]
+    if: needs.version.outputs.skip_release != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -154,6 +171,7 @@ jobs:
   primecount-wasm:
     name: Build exact prime-count WASM engine
     needs: [version, app-math-tests]
+    if: needs.version.outputs.skip_release != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -250,6 +268,7 @@ jobs:
   windows:
     name: Windows installer
     needs: [version, primecount-wasm, estedad-font]
+    if: needs.version.outputs.skip_release != 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -302,6 +321,7 @@ jobs:
   linux:
     name: Linux packages
     needs: [version, primecount-wasm, estedad-font]
+    if: needs.version.outputs.skip_release != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -355,6 +375,7 @@ jobs:
   android:
     name: Signed Android APK and AAB
     needs: [version, primecount-wasm, estedad-font]
+    if: needs.version.outputs.skip_release != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -564,6 +585,7 @@ jobs:
   release:
     name: Publish one combined release
     needs: [version, app-math-tests, primecount-wasm, windows, linux, android]
+    if: needs.version.outputs.skip_release != 'true'
     runs-on: ubuntu-latest
     steps:
       - name: Download Windows release artifacts
@@ -675,4 +697,4 @@ jobs:
 
           gh api --method PATCH "repos/$TARGET_REPOSITORY/releases/$RELEASE_ID" \
             -F draft=false >/dev/null
-          echo "Published AtbinYar $TAG with ${#ASSETS[@] verified assets."
+          echo "Published AtbinYar $TAG with ${#ASSETS[@]} verified assets."

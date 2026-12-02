@@ -572,39 +572,47 @@ jobs:
         run: |
           set -euo pipefail
           TAG="v$VERSION"
+          RELEASES_API="repos/$TARGET_REPOSITORY/releases"
 
-          # Look up releases through the collection endpoint: the tag endpoint
-          # does not return draft releases. This also makes retries idempotent.
-          RELEASES_API="repos/$TARGET_REPOSITORY/releases?per_page=100"
-          find_release_id() {
-            gh api "$RELEASES_API" \
-              --jq "[.[] | select(.tag_name == \"$TAG\")] | sort_by(.created_at) | last | .id // empty"
-          }
-
-          RELEASE_ID="$(find_release_id)"
-          if [ -z "$RELEASE_ID" ]; then
-            gh release create "$TAG" \
-              --repo "$TARGET_REPOSITORY" \
-              --draft \
-              --title "AtbinYar v$VERSION" \
-              --notes "Automated release from AtbeenYar-Source main."
-
-            # The Releases collection can be briefly eventually-consistent after creation.
-            for attempt in {1..15}; do
-              RELEASE_ID="$(find_release_id)"
-              [ -n "$RELEASE_ID" ] && break
-              echo "Waiting for GitHub Release record ($attempt/15)..."
-              sleep 2
-            done
+          # Remove the orphan draft created by the previous v1.42.0 attempt.
+          # It has no public tag ref, so GitHub displays it as "untagged".
+          if [ "$TAG" = "v1.42.0" ]; then
+            ORPHAN_STATE="$(gh api "repos/$TARGET_REPOSITORY/releases/466559170" \
+              --jq 'if .tag_name == "v1.42.0" and .draft then "orphan" else "keep" end' 2>/dev/null || true)"
+            if [ "$ORPHAN_STATE" = "orphan" ]; then
+              gh api --method DELETE "repos/$TARGET_REPOSITORY/releases/466559170"
+              echo "Removed the incomplete v1.42.0 draft."
+            fi
           fi
 
-          if [ -z "$RELEASE_ID" ]; then
-            echo "::error::Could not find or create the GitHub Release for $TAG."
-            gh api "$RELEASES_API" --jq '.[] | [.tag_name, .id, .draft] | @tsv' || true
+          # A draft release needs a real tag in the public repository. The build
+          # itself still comes from the private source repository; this public
+          # tag anchors the downloadable release record to the public pipeline.
+          PUBLIC_MAIN_SHA="$(gh api "repos/$TARGET_REPOSITORY/commits/main" --jq .sha)"
+          if ! gh api "repos/$TARGET_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            gh api --method POST "repos/$TARGET_REPOSITORY/git/refs" \
+              -f "ref=refs/tags/$TAG" \
+              -f "sha=$PUBLIC_MAIN_SHA" >/dev/null
+            echo "Created public tag $TAG at $PUBLIC_MAIN_SHA."
+          fi
+
+          # The REST create response contains the release ID immediately. Do
+          # not rediscover a fresh draft through the collection endpoint, which
+          # can omit drafts from the Actions token's listing response.
+          RELEASE_JSON="$(gh api --method POST "$RELEASES_API" \
+            -f "tag_name=$TAG" \
+            -F "target_commitish=main" \
+            -f "name=AtbinYar v$VERSION" \
+            -f "body=Automated release from AtbeenYar-Source main." \
+            -F "draft=true")"
+          RELEASE_ID="$(jq -r '.id // empty' <<< "$RELEASE_JSON")"
+          UPLOAD_URL="$(jq -r '.upload_url // empty' <<< "$RELEASE_JSON" | sed 's/{?name,label}$//')"
+          if [ -z "$RELEASE_ID" ] || [ -z "$UPLOAD_URL" ]; then
+            echo "::error::GitHub did not return a usable draft release ID and upload URL."
+            printf '%s\n' "$RELEASE_JSON"
             exit 1
           fi
 
-          # Upload files only; artifact folders themselves must not be passed to gh.
           mapfile -d '' -t ASSETS < <(find release-assets -type f -print0)
           if [ "${#ASSETS[@]}" -eq 0 ]; then
             echo "::error::No release files were downloaded from build jobs."
@@ -612,41 +620,40 @@ jobs:
           fi
 
           printf 'Uploading %s release files to release ID %s:\n' "${#ASSETS[@]}" "$RELEASE_ID"
-          printf ' - %s\n' "${ASSETS[@]}"
-          gh release upload "$TAG" "${ASSETS[@]}" \
-            --repo "$TARGET_REPOSITORY" \
-            --clobber
+          for ASSET_PATH in "${ASSETS[@]}"; do
+            ASSET_NAME="${ASSET_PATH##*/}"
+            echo " - $ASSET_NAME"
+            curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
+              --connect-timeout 20 --max-time 900 \
+              -X POST \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary "@$ASSET_PATH" \
+              "$UPLOAD_URL?name=$ASSET_NAME" >/dev/null
+          done
 
-          # Verify every expected asset is present before making the release public.
           ASSET_JSON="$(gh api "repos/$TARGET_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100")"
           for ASSET_PATH in "${ASSETS[@]}"; do
             ASSET_NAME="${ASSET_PATH##*/}"
-            # gh release upload normalizes spaces to dots in asset names.
-            ASSET_NAME="${ASSET_NAME// /.}"
             if ! jq -e --arg name "$ASSET_NAME" '[.[] | select(.name == $name)] | length == 1' <<< "$ASSET_JSON" >/dev/null; then
               echo "::error::Release asset missing or duplicated: $ASSET_NAME"
               exit 1
             fi
           done
 
-          # Enforce one public naming convention for every installable package.
           for EXPECTED_NAME in \
-            "AtbinYar_v${VERSION}.exe" \
-            "AtbinYar_v${VERSION}.apk" \
-            "AtbinYar_v${VERSION}.aab" \
-            "AtbinYar_v${VERSION}.deb" \
-            "AtbinYar_v${VERSION}.AppImage"; do
+            "AtbinYar_v$VERSION.exe" \
+            "AtbinYar_v$VERSION.apk" \
+            "AtbinYar_v$VERSION.aab" \
+            "AtbinYar_v$VERSION.deb" \
+            "AtbinYar_v$VERSION.AppImage"; do
             if ! jq -e --arg name "$EXPECTED_NAME" '[.[] | select(.name == $name)] | length == 1' <<< "$ASSET_JSON" >/dev/null; then
               echo "::error::Expected standardized release asset missing: $EXPECTED_NAME"
               exit 1
             fi
           done
 
-          # Publish only after all platform files pass verification.
-          IS_DRAFT="$(gh api "repos/$TARGET_REPOSITORY/releases/$RELEASE_ID" --jq .draft)"
-          if [ "$IS_DRAFT" = "true" ]; then
-            gh api --method PATCH "repos/$TARGET_REPOSITORY/releases/$RELEASE_ID" \
-              -F draft=false >/dev/null
-          fi
-
-          echo "Published AtbinYar $TAG with ${#ASSETS[@]} verified assets."
+          gh api --method PATCH "repos/$TARGET_REPOSITORY/releases/$RELEASE_ID" \
+            -F draft=false >/dev/null
+          echo "Published AtbinYar $TAG with ${#ASSETS[@] verified assets."

@@ -4,7 +4,7 @@ on:
   repository_dispatch:
     types: [atbinyar_private_source_updated]
   workflow_dispatch:
-  # Also run when the release publisher itself is repaired. The version guard
+  # Retry the repaired publisher after this workflow update. The version guard
   # below reuses an already-tagged private source commit on this one-off retry.
   push:
     branches: [main]

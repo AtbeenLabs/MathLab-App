@@ -4,12 +4,6 @@ on:
   repository_dispatch:
     types: [atbinyar_private_source_updated]
   workflow_dispatch:
-  # Retry the repaired publisher after this workflow update. The version guard
-  # below reuses an already-tagged private source commit on this one-off retry.
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/release.yml"
 
 permissions:
   contents: write
@@ -584,9 +578,123 @@ jobs:
             app/android/AtbinYar_v*.aab
           if-no-files-found: error
 
+  ios:
+    name: iOS Simulator build (Capacitor + Xcode)
+    needs: [version, primecount-wasm, estedad-font]
+    if: needs.version.outputs.skip_release != 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: AtbeenLabs/AtbeenYar-Source
+          ref: ${{ needs.version.outputs.commit }}
+          token: ${{ secrets.PRIVATE_SOURCE_TOKEN }}
+
+      - name: Download exact prime-count engine
+        uses: actions/download-artifact@v4
+        with:
+          name: primecount-wasm
+          path: app/primecount-assets
+
+      - name: Download bundled Estedad font
+        uses: actions/download-artifact@v4
+        with:
+          name: estedad-font
+          path: app/assets/fonts
+
+      - name: Install exact prime-count engine and license
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s primecount-assets/atbinyar-primecount-api.js
+          cp primecount-assets/atbinyar-primecount-api.js .
+          mkdir -p THIRD_PARTY_LICENSES
+          LICENSE_FILE="$(find primecount-assets -type f -name 'primecount-COPYING.txt' -print -quit)"
+          if [ -z "$LICENSE_FILE" ]; then
+            echo "::error::primecount license file was not included in the WASM artifact."
+            find primecount-assets -maxdepth 4 -type f -print
+            exit 1
+          fi
+          cp "$LICENSE_FILE" THIRD_PARTY_LICENSES/primecount-COPYING.txt
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Verify Xcode and install dependencies
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          XCODE_VERSION="$(xcodebuild -version | awk '/^Xcode / {print $2}')"
+          XCODE_MAJOR="${XCODE_VERSION%%.*}"
+          if [ "$XCODE_MAJOR" -lt 26 ]; then
+            echo "::error::Capacitor 8 requires Xcode 26.0 or newer; found $XCODE_VERSION."
+            exit 1
+          fi
+          npm install
+          npm run build:icons
+
+      - name: Generate iOS app icons and launch assets
+        run: |
+          npx capacitor-assets generate --ios \
+            --iconBackgroundColor '#071321' \
+            --iconBackgroundColorDark '#071321' \
+            --splashBackgroundColor '#071321' \
+            --splashBackgroundColorDark '#071321'
+
+      - name: Prepare bundled AtbinYar app
+        run: |
+          set -euo pipefail
+          mkdir -p www/THIRD_PARTY_LICENSES www/assets/fonts
+          cp index.html manifest.json icon_192x192.png icon_512x512.png icon_maskable_512.png favicon.png logo.png atbinyar-studio.css atbinyar-practice.js atbinyar-features.js atbinyar-exam.js atbinyar-studio.js atbinyar-primecount-api.js primecount-worker.js www/
+          for asset in atbinyar-studio.css atbinyar-practice.js atbinyar-features.js atbinyar-exam.js atbinyar-studio.js atbinyar-primecount-api.js primecount-worker.js; do
+            test -s "www/$asset"
+          done
+          cp THIRD_PARTY_LICENSES/primecount-COPYING.txt www/THIRD_PARTY_LICENSES/
+          cp assets/fonts/estedad-variable.woff2 assets/fonts/OFL.txt www/assets/fonts/
+          test -s www/assets/fonts/estedad-variable.woff2
+
+      - name: Generate native iOS project
+        run: |
+          set -euo pipefail
+          npx cap add ios
+          npx cap sync ios
+          test -f ios/App/App.xcworkspace/contents.xcworkspacedata
+          test -f ios/App/App/Info.plist
+
+      - name: Build iOS Simulator app
+        env:
+          APP_VERSION: ${{ needs.version.outputs.version }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -workspace ios/App/App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$PWD/build/ios" \
+            CODE_SIGNING_ALLOWED=NO \
+            PRODUCT_BUNDLE_IDENTIFIER=com.atbinyar.mathlab \
+            INFOPLIST_KEY_CFBundleDisplayName=AtbinYar \
+            MARKETING_VERSION="$APP_VERSION" \
+            CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+            build
+
+          APP_PATH="build/ios/Build/Products/Release-iphonesimulator/App.app"
+          test -d "$APP_PATH"
+          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" "AtbinYar_v${APP_VERSION}_iOS_Simulator.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-simulator
+          path: app/AtbinYar_v*_iOS_Simulator.zip
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     name: Publish one combined release
-    needs: [version, app-math-tests, primecount-wasm, windows, linux, android]
+    needs: [version, app-math-tests, primecount-wasm, windows, linux, android, ios]
     if: needs.version.outputs.skip_release != 'true'
     runs-on: ubuntu-latest
     steps:

@@ -1,6 +1,8 @@
 name: AtbinYar - Build and Release All Platforms
 
 on:
+  push:
+    branches: [main]
   repository_dispatch:
     types: [atbinyar_private_source_updated]
   workflow_dispatch:
@@ -56,11 +58,19 @@ jobs:
           CURRENT_TAG_COMMIT="$(git rev-parse -q --verify "refs/tags/$CURRENT_TAG^{commit}" 2>/dev/null || true)"
           CURRENT_HEAD="$(git rev-parse HEAD)"
 
-          # A publisher-only retry must rebuild the already-tagged source as
-          # the same version, not accidentally consume the next minor version.
-          if [ -n "$CURRENT_TAG_COMMIT" ] && [ "$CURRENT_TAG_COMMIT" = "$CURRENT_HEAD" ]; then
-            # Query the public release endpoint directly. This remains reliable
-            # during the workflow-update retry that itself creates the new run.
+          # Reuse an existing version for a publisher retry when the tag is
+          # already on HEAD, or the only later changes are generated iOS PWA files.
+          # This prevents a failed platform job from accidentally consuming v1.56
+          # when the actual app release being completed is v1.55.
+          REUSE_CURRENT_VERSION=false
+          if [ -n "$CURRENT_TAG_COMMIT" ] && git merge-base --is-ancestor "$CURRENT_TAG_COMMIT" "$CURRENT_HEAD"; then
+            NON_PWA_CHANGES="$(git diff --name-only "$CURRENT_TAG_COMMIT" "$CURRENT_HEAD" | grep -v '^web/ios/' || true)"
+            if [ -z "$NON_PWA_CHANGES" ]; then
+              REUSE_CURRENT_VERSION=true
+            fi
+          fi
+
+          if [ "$REUSE_CURRENT_VERSION" = "true" ]; then
             EXISTING_RELEASE_JSON="$(curl --fail --silent --show-error --location --retry 3 --connect-timeout 15 --max-time 60 "https://api.github.com/repos/AtbeenLabs/MathLab-App/releases/tags/$CURRENT_TAG" 2>/dev/null || true)"
             EXISTING_DRAFT="$(jq -r '.draft // empty' <<< "$EXISTING_RELEASE_JSON" 2>/dev/null || true)"
             if [ "$EXISTING_DRAFT" = "false" ]; then
@@ -70,7 +80,7 @@ jobs:
               echo "skip_release=true" >> "$GITHUB_OUTPUT"
               exit 0
             fi
-            echo "Private source HEAD is already tagged $CURRENT_TAG; reusing this version for the release retry."
+            echo "Reusing $CURRENT_TAG for a retry; only generated iOS PWA files may differ from its source tag."
             echo "version=$VERSION" >> "$GITHUB_OUTPUT"
             echo "commit=$CURRENT_HEAD" >> "$GITHUB_OUTPUT"
             echo "skip_release=false" >> "$GITHUB_OUTPUT"
@@ -656,8 +666,10 @@ jobs:
             --splashBackgroundColor '#071321' \
             --splashBackgroundColorDark '#071321'
           npx cap sync ios
-          test -f ios/App/App.xcworkspace/contents.xcworkspacedata
+          test -f ios/App/App.xcodeproj/project.pbxproj
           test -f ios/App/App/Info.plist
+          echo "Generated Xcode project:"
+          find ios/App -maxdepth 3 -type f \( -name '*.pbxproj' -o -name 'Info.plist' -o -name '*.xcscheme' \) -print
 
       - name: Build iOS Simulator app
         env:
@@ -666,7 +678,7 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild \
-            -workspace ios/App/App.xcworkspace \
+            -project ios/App/App.xcodeproj \
             -scheme App \
             -configuration Release \
             -destination 'generic/platform=iOS' \
@@ -680,7 +692,7 @@ jobs:
             build
 
           xcodebuild \
-            -workspace ios/App/App.xcworkspace \
+            -project ios/App/App.xcodeproj \
             -scheme App \
             -configuration Release \
             -destination 'generic/platform=iOS Simulator' \
@@ -725,6 +737,11 @@ jobs:
         with:
           name: android
           path: app/release-assets/android
+      - name: Download iOS Simulator archive
+        uses: actions/download-artifact@v4
+        with:
+          name: ios-simulator
+          path: app/release-assets/ios-simulator
 
       - name: Publish GitHub Release
         env:
@@ -810,7 +827,8 @@ jobs:
             "AtbinYar_v$VERSION.apk" \
             "AtbinYar_v$VERSION.aab" \
             "AtbinYar_v$VERSION.deb" \
-            "AtbinYar_v$VERSION.AppImage"; do
+            "AtbinYar_v$VERSION.AppImage" \
+            "AtbinYar_v${VERSION}_iOS_Simulator.zip"; do
             if ! jq -e --arg name "$EXPECTED_NAME" '[.[] | select(.name == $name)] | length == 1' <<< "$ASSET_JSON" >/dev/null; then
               echo "::error::Expected standardized release asset missing: $EXPECTED_NAME"
               exit 1

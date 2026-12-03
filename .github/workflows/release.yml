@@ -64,7 +64,9 @@ jobs:
           # when the actual app release being completed is v1.55.
           REUSE_CURRENT_VERSION=false
           if [ -n "$CURRENT_TAG_COMMIT" ] && git merge-base --is-ancestor "$CURRENT_TAG_COMMIT" "$CURRENT_HEAD"; then
-            NON_PWA_CHANGES="$(git diff --name-only "$CURRENT_TAG_COMMIT" "$CURRENT_HEAD" | grep -v '^web/ios/' || true)"
+            # Reuse the current release for iOS-PWA sync-tooling and PWA test-only fixes.
+            # These files do not change the native app payload or its versioned assets.
+            NON_PWA_CHANGES="$(git diff --name-only "$CURRENT_TAG_COMMIT" "$CURRENT_HEAD" | grep -vE '^(web/ios/|scripts/sync-ios-pwa\.mjs$|app/scripts/test-ui-regression\.cjs$)' || true)"
             if [ -z "$NON_PWA_CHANGES" ]; then
               REUSE_CURRENT_VERSION=true
             fi
